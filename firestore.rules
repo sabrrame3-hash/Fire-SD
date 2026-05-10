@@ -1,0 +1,101 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+    // -------------------------------------------------------------------------
+    // GLOBAL HELPERS
+    // -------------------------------------------------------------------------
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isUserVerified() {
+      return isSignedIn() && request.auth.token.email_verified == true;
+    }
+
+    function isOwner(userId) {
+      return isSignedIn() && request.auth.uid == userId;
+    }
+
+    function isValidId(id) {
+      return id is string && id.size() <= 128;
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    // -------------------------------------------------------------------------
+    // ENTITY VALIDATORS
+    // -------------------------------------------------------------------------
+    
+    function isValidUser(data) {
+      return data.keys().hasAll(['uid', 'name', 'email', 'balance', 'accountNumber']) &&
+             data.keys().size() == 5 &&
+             data.uid == request.auth.uid &&
+             data.name is string && data.name.size() > 0 && data.name.size() < 100 &&
+             data.email is string && data.email.size() > 0 &&
+             data.balance is number && data.balance >= 0 &&
+             data.accountNumber is string && data.accountNumber.size() == 10;
+    }
+
+    function isValidTransfer(data) {
+      return data.keys().hasAll(['senderId', 'senderAccountNumber', 'receiverAccountNumber', 'amount', 'beneficiaryName', 'referenceNumber', 'type', 'timestamp']) &&
+             (data.keys().size() == 8 || (data.keys().size() == 9 && 'bankName' in data)) &&
+             data.senderId == request.auth.uid &&
+             data.senderAccountNumber is string && data.senderAccountNumber.size() == 10 &&
+             data.receiverAccountNumber is string && data.receiverAccountNumber.size() > 0 && data.receiverAccountNumber.size() <= 64 &&
+             data.amount is number && data.amount > 0 &&
+             data.beneficiaryName is string && data.beneficiaryName.size() > 0 && data.beneficiaryName.size() <= 200 &&
+             data.referenceNumber is string && data.referenceNumber.size() > 0 && data.referenceNumber.size() <= 64 &&
+             data.type is string && data.type.size() > 0 && data.type.size() <= 100 &&
+             data.timestamp == request.time;
+    }
+
+    function isValidPayment(data) {
+      return data.keys().hasAll(['userId', 'category', 'provider', 'amount', 'timestamp']) &&
+             (data.keys().size() == 5 || (data.keys().size() == 6 && 'billNumber' in data)) &&
+             data.userId == request.auth.uid &&
+             data.category is string && data.category.size() > 0 && data.category.size() <= 100 &&
+             data.provider is string && data.provider.size() > 0 && data.provider.size() <= 100 &&
+             data.amount is number && data.amount > 0 &&
+             data.timestamp == request.time;
+    }
+
+    // -------------------------------------------------------------------------
+    // ACCESS RULES
+    // -------------------------------------------------------------------------
+
+    // Default deny
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    match /users/{userId} {
+      allow get: if isOwner(userId) && isValidId(userId);
+      allow create: if isOwner(userId) && isValidId(userId) && isValidUser(incoming());
+      allow update: if isOwner(userId) && isValidId(userId) && (
+        // Action: Update Name
+        (incoming().diff(existing()).affectedKeys().hasOnly(['name']) && incoming().name is string && incoming().name.size() > 0) ||
+        // Action: Update Balance (client-side for demo, but strictly constrained)
+        (incoming().diff(existing()).affectedKeys().hasOnly(['balance']) && incoming().balance is number && incoming().balance >= 0)
+      );
+    }
+
+    match /transfers/{transferId} {
+      allow list: if isSignedIn() && resource.data.senderId == request.auth.uid;
+      allow get: if isSignedIn() && isValidId(transferId) && resource.data.senderId == request.auth.uid;
+      allow create: if isSignedIn() && isValidId(transferId) && isValidTransfer(incoming());
+    }
+
+    match /payments/{paymentId} {
+      allow list: if isSignedIn() && resource.data.userId == request.auth.uid;
+      allow get: if isSignedIn() && isValidId(paymentId) && resource.data.userId == request.auth.uid;
+      allow create: if isSignedIn() && isValidId(paymentId) && isValidPayment(incoming());
+    }
+  }
+}
+
